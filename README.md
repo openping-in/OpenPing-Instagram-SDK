@@ -1,1 +1,1 @@
-# OpenPing-Instagram-SDK
+# instagram-sdk
