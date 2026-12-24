@@ -7,8 +7,10 @@
 use std::fmt;
 use std::time::Duration;
 
+use hmac::{Hmac, Mac};
 use reqwest::{Method, redirect};
 use serde_json::{Value, json};
+use sha2::Sha256;
 
 pub use serde_json;
 
@@ -125,6 +127,17 @@ async fn parse(response: reqwest::Response, method: &Method) -> Result<Value> {
     Ok(payload)
 }
 
+fn hmac_hex(key: &str, data: &[u8]) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC takes any key length");
+    mac.update(data);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Query string from a JSON object; Graph expects arrays and objects in it as JSON.
 fn query(values: Value) -> Vec<(String, String)> {
     let Value::Object(map) = values else {
@@ -158,6 +171,7 @@ pub struct Instagram {
     graph_version: String,
     timeout: Duration,
     client: reqwest::Client,
+    appsecret_proof: Option<String>,
 }
 
 impl Instagram {
@@ -169,6 +183,7 @@ impl Instagram {
             graph_version: DEFAULT_GRAPH_VERSION.into(),
             timeout: Duration::from_secs(30),
             client: http_client(),
+            appsecret_proof: None,
         }
     }
 
@@ -201,6 +216,14 @@ impl Instagram {
         self
     }
 
+    /// Sign every call with `appsecret_proof`, which Meta requires when the app has
+    /// "Require app secret" switched on.
+    pub fn app_secret(mut self, app_secret: &str) -> Self {
+        self.appsecret_proof =
+            (!app_secret.is_empty()).then(|| hmac_hex(app_secret, self.access_token.as_bytes()));
+        self
+    }
+
     async fn call_graph(
         &self,
         method: Method,
@@ -209,6 +232,10 @@ impl Instagram {
         json: Option<Value>,
         timeout: Option<Duration>,
     ) -> Result<Value> {
+        let mut params = query(params);
+        if let Some(proof) = &self.appsecret_proof {
+            params.push(("appsecret_proof".into(), proof.clone()));
+        }
         let mut req = self
             .client
             .request(
@@ -216,7 +243,7 @@ impl Instagram {
                 format!("{}/{}/{}", self.graph_url, self.graph_version, path),
             )
             .bearer_auth(&self.access_token)
-            .query(&query(params))
+            .query(&params)
             .timeout(timeout.unwrap_or(self.timeout));
         if let Some(json) = json {
             req = req.json(&json);

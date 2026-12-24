@@ -1,8 +1,10 @@
 use std::time::Duration;
 
+use hmac::{Hmac, Mac};
 use openping_instagram::{Error, Instagram};
 use reqwest::Method;
 use serde_json::{Value, json};
+use sha2::Sha256;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -199,4 +201,33 @@ async fn classifies_lost_requests() {
         ),
         SAFE
     );
+}
+
+fn sign(key: &str, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(body);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn signs_calls_with_appsecret_proof() {
+    let s = server(200, json!({})).await;
+    client(&s)
+        .app_secret("s3")
+        .request(Method::GET, "x", json!({"a": 1}), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        params(&last(&s).await),
+        json!({"a": "1", "appsecret_proof": sign("s3", b"tok")})
+    );
+    client(&s)
+        .request(Method::GET, "x", Value::Null, None)
+        .await
+        .unwrap();
+    assert_eq!(params(&last(&s).await), json!({}));
 }
