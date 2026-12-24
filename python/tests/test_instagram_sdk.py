@@ -296,6 +296,14 @@ async def test_mark_seen() -> None:
     assert graph.body == {"recipient": {"id": "u1"}, "sender_action": "mark_seen"}
 
 
+async def test_set_typing() -> None:
+    graph = Graph()
+    await graph.client().set_typing("u1")
+    assert graph.body == {"recipient": {"id": "u1"}, "sender_action": "typing_on"}
+    await graph.client().set_typing("u1", False, ig_id="ig2")
+    assert graph.body["sender_action"] == "typing_off" and graph.last.url.path == "/v27.0/ig2/messages"
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

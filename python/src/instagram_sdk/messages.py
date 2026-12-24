@@ -49,3 +49,9 @@ class MessagesAPI(_Base):
 
         Unverified for Unified Login: Meta shows this call only for the other login types."""
         return await self._sender_action(to, "mark_seen", ig_id)
+
+    async def set_typing(self, to: str, on: bool = True, *, ig_id: str | None = None) -> dict:
+        """Show or hide the typing indicator.
+
+        Unverified for Unified Login: Meta shows this call only for the other login types."""
+        return await self._sender_action(to, "typing_on" if on else "typing_off", ig_id)
