@@ -136,6 +136,19 @@ async def test_secrets_stay_out_of_logs() -> None:
     assert "hush" not in lines[0] and "c0de" not in lines[0]
 
 
+async def test_paginate() -> None:
+    def pages(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("after") == "c1":
+            return httpx.Response(200, json={"data": [{"id": 2}], "paging": {"cursors": {"after": "c2"}}})
+        return httpx.Response(200, json={"data": [{"id": 1}], "paging": {
+            "cursors": {"after": "c1"}, "next": "https://n"}})
+
+    graph = Graph(pages)
+    items = [i["id"] async for i in graph.client().paginate("x", fields="id", filter={"a": 1}, before=None)]
+    assert items == [1, 2] and len(graph.seen) == 2
+    assert dict(graph.last.url.params) == {"fields": "id", "filter": '{"a": 1}', "after": "c1"}
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

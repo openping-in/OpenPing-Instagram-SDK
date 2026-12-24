@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 
 import httpx
 
@@ -80,6 +81,19 @@ class _Base:
             if client is not self.client:
                 await client.aclose()
         return _parse(response, method)
+
+    async def paginate(self, path: str, **params) -> AsyncIterator[dict]:
+        """Yield every item of a list endpoint, following `paging.cursors.after`."""
+        params = _query(**params)
+        while True:
+            page = await self.request("GET", path, params=params)
+            for item in page.get("data", []):
+                yield item
+            paging = page.get("paging") or {}
+            after = (paging.get("cursors") or {}).get("after")
+            if not after or not paging.get("next"):
+                return
+            params = {**params, "after": after}
 
     def _ig(self, ig_id: str | None) -> str:
         return ig_id or self.ig_id
