@@ -14,6 +14,7 @@ use sha2::Sha256;
 
 mod account;
 
+pub use account::PROFILE_FIELDS;
 pub use bytes::Bytes;
 pub use serde_json;
 

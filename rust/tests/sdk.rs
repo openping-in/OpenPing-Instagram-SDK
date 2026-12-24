@@ -360,3 +360,18 @@ async fn manages_subscriptions() {
         ("DELETE", "/v27.0/ig2/subscribed_apps")
     );
 }
+
+#[tokio::test]
+async fn gets_user_profiles() {
+    let s = server(200, json!({"name": "Peter"})).await;
+    client(&s).get_user_profile("u1", None).await.unwrap();
+    let req = last(&s).await;
+    assert_eq!((req.method.as_str(), req.url.path()), ("GET", "/v27.0/u1"));
+    let fields = "name,username,profile_pic,is_verified_user,follower_count,is_user_follow_business,is_business_follow_user";
+    assert_eq!(params(&req), json!({"fields": fields}));
+    client(&s)
+        .get_user_profile("u1", Some("name"))
+        .await
+        .unwrap();
+    assert_eq!(params(&last(&s).await), json!({"fields": "name"}));
+}
