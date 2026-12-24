@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use openping_instagram::{Error, Instagram, verify_challenge, verify_signature};
+use openping_instagram::{Error, Instagram, SendOptions, verify_challenge, verify_signature};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -374,4 +374,60 @@ async fn gets_user_profiles() {
         .await
         .unwrap();
     assert_eq!(params(&last(&s).await), json!({"fields": "name"}));
+}
+
+fn reply_to(mid: &str) -> SendOptions {
+    SendOptions {
+        reply_to: Some(mid.into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn sends_messages() {
+    let s = server(200, json!({"recipient_id": "u1", "message_id": "m1"})).await;
+    let heart = json!({"attachment": {"type": "like_heart"}});
+    let sent = client(&s)
+        .send("u1", heart.clone(), SendOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(sent["message_id"], "m1");
+    let req = last(&s).await;
+    assert_eq!(
+        (req.method.as_str(), req.url.path()),
+        ("POST", "/v27.0/ig1/messages")
+    );
+    assert_eq!(req.headers.get("authorization").unwrap(), "Bearer tok");
+    assert_eq!(
+        body(&req),
+        json!({"recipient": {"id": "u1"}, "message": heart})
+    );
+
+    client(&s)
+        .ig_id("ig2")
+        .send("u1", heart.clone(), reply_to("m0"))
+        .await
+        .unwrap();
+    let req = last(&s).await;
+    assert_eq!(req.url.path(), "/v27.0/ig2/messages");
+    assert_eq!(
+        body(&req),
+        json!({"recipient": {"id": "u1"}, "message": heart, "reply_to": {"mid": "m0"}})
+    );
+}
+
+#[tokio::test]
+async fn honours_the_send_timeout() {
+    let s = MockServer::start().await;
+    let reply = ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
+    Mock::given(any()).respond_with(reply).mount(&s).await;
+    let options = SendOptions {
+        timeout: Some(Duration::from_millis(100)),
+        ..Default::default()
+    };
+    let error = client(&s)
+        .send("u1", json!({"text": "hi"}), options)
+        .await
+        .unwrap_err();
+    assert_eq!(flags(&error), UNSURE);
 }
