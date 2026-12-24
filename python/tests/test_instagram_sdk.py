@@ -1,6 +1,9 @@
 import asyncio
+import json
 
-from instagram_sdk import InstagramError
+import httpx
+
+from instagram_sdk import Instagram, InstagramError
 
 
 def flags(status: int, error: dict | str, method: str = "POST") -> tuple[bool, bool]:
@@ -33,6 +36,74 @@ async def test_error_classification() -> None:
     assert error.detail == {"message": "Outside the window", "title": None, "code": 10,
                             "subcode": 2534022, "retryable": False, "maybe_sent": False}
     assert InstagramError(400, {"error": "not an object"}).message == "Instagram API request failed"
+
+
+class Graph:
+    """A mocked Graph API: records requests, answers every one with `reply`."""
+
+    def __init__(self, reply=None) -> None:
+        self.seen: list[httpx.Request] = []
+        self.reply = reply or httpx.Response(200, json={"success": True})
+        self.http = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        reply = self.reply(request) if callable(self.reply) else self.reply
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def client(self, **kwargs) -> Instagram:
+        return Instagram("tok", ig_id="ig1", client=self.http, **kwargs)
+
+    @property
+    def last(self) -> httpx.Request:
+        return self.seen[-1]
+
+    @property
+    def body(self) -> dict:
+        return json.loads(self.last.content)
+
+
+async def error_of(call) -> InstagramError:
+    try:
+        await call
+    except InstagramError as error:
+        return error
+    raise AssertionError("no error")
+
+
+async def test_request() -> None:
+    graph = Graph()
+    assert await graph.client().request("POST", "x/y", params={"a": 1}, json={"b": 2}) == {"success": True}
+    assert str(graph.last.url) == "https://graph.facebook.com/v27.0/x/y?a=1"
+    assert graph.last.headers["authorization"] == "Bearer tok"
+    assert graph.body == {"b": 2}
+    await graph.client(graph_version="v99.0").request("GET", "x")
+    assert graph.last.url.path == "/v99.0/x"
+
+    assert await Graph(httpx.Response(200, json=["proxy"])).client().request("GET", "x") == {}
+    error = await error_of(Graph(httpx.Response(200, json={"error": {"code": 100}})).client().request("GET", "x"))
+    assert (error.status_code, error.code) == (200, 100)
+
+
+async def test_redirects_are_errors_and_not_followed() -> None:
+    graph = Graph(httpx.Response(307, headers={"location": "https://evil.example/"}))
+    graph.http.follow_redirects = True
+    error = await error_of(graph.client().request("POST", "ig1/messages", json={}))
+    assert error.status_code == 307 and len(graph.seen) == 1
+
+
+async def test_lost_requests() -> None:
+    async def lost(exc: Exception, method: str = "POST") -> tuple[bool, bool]:
+        error = await error_of(Graph(lambda _: exc).client().request(method, "ig1/messages"))
+        return error.retryable, error.maybe_sent
+
+    for exc in (httpx.ConnectError("refused"), httpx.ConnectTimeout("slow"), httpx.PoolTimeout("busy")):
+        assert await lost(exc) == SAFE
+    for exc in (httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("closed")):
+        assert await lost(exc) == UNSURE
+        assert await lost(exc, "get") == SAFE
 
 
 async def main() -> None:
