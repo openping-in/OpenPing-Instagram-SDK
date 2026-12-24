@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 
 import httpx
 
@@ -115,6 +116,24 @@ async def test_appsecret_proof() -> None:
     assert dict(graph.last.url.params) == {"a": "1", "appsecret_proof": proof}
     await graph.client().request("GET", "x")
     assert "appsecret_proof" not in graph.last.url.params
+
+
+async def test_secrets_stay_out_of_logs() -> None:
+    lines: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(record.getMessage())
+    logger = logging.getLogger("httpx")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        await Graph().client(app_secret="s3").request(
+            "GET", "oauth/access_token", params={"client_id": "app1", "client_secret": "hush", "code": "c0de"})
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(logging.NOTSET)
+    assert len(lines) == 1 and "client_id=app1" in lines[0]
+    assert "client_secret=***" in lines[0] and "appsecret_proof=***" in lines[0]
+    assert "hush" not in lines[0] and "c0de" not in lines[0]
 
 
 async def main() -> None:

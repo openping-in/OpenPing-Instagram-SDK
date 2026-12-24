@@ -3,6 +3,8 @@
 import hashlib
 import hmac
 import json
+import logging
+import re
 
 import httpx
 
@@ -10,6 +12,21 @@ from .errors import _parse, _unreached
 
 GRAPH_URL = "https://graph.facebook.com"
 DEFAULT_GRAPH_VERSION = "v27.0"
+
+_SECRET_PARAMS = re.compile(r"\b(access_token|appsecret_proof|client_secret|code|input_token|signature)=[^&#]*")
+
+
+def _hide_secrets(record: logging.LogRecord) -> bool:
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            _SECRET_PARAMS.sub(r"\1=***", str(arg))
+            if isinstance(arg, httpx.URL) and arg.host.endswith((".facebook.com", ".fbsbx.com")) else arg
+            for arg in record.args)
+    return True
+
+
+# httpx logs full URLs at INFO, and Meta takes the app secret in the query string.
+logging.getLogger("httpx").addFilter(_hide_secrets)
 
 
 def _query(**values) -> dict:
