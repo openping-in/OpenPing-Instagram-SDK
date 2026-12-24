@@ -182,6 +182,42 @@ pub fn verify_challenge(
     ok.then(|| challenge.unwrap_or("").to_owned())
 }
 
+/// Unified Login: trade the code Meta sent to your redirect URL for the client's Business
+/// Integration System User token. Use the Meta app's ID and secret, not the Instagram app's.
+///
+/// Meta's Unified Login guide omits `redirect_uri`, but its manual login flow guide requires it;
+/// pass the same URL the login used if Meta rejects the code without it.
+pub async fn exchange_code(
+    code: &str,
+    app_id: &str,
+    app_secret: &str,
+    redirect_uri: Option<&str>,
+    graph_version: &str,
+) -> Result<String> {
+    let params = json!({"client_id": app_id, "client_secret": app_secret, "code": code,
+                        "redirect_uri": redirect_uri});
+    exchange(
+        &format!("{GRAPH_URL}/{graph_version}/oauth/access_token"),
+        params,
+    )
+    .await
+}
+
+async fn exchange(url: &str, params: Value) -> Result<String> {
+    let response = http_client()
+        .get(url)
+        .query(&query(params))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| unreached(e, &Method::GET))?;
+    let payload = parse(response, &Method::GET).await?;
+    match payload.get("access_token").and_then(Value::as_str) {
+        Some(token) if !token.is_empty() => Ok(token.to_owned()),
+        _ => Err(fail("Meta returned no access token")),
+    }
+}
+
 /// Query string from a JSON object; Graph expects arrays and objects in it as JSON.
 fn query(values: Value) -> Vec<(String, String)> {
     let Value::Object(map) = values else {
@@ -452,7 +488,7 @@ impl MediaStream {
     }
 }
 
-// Behind the HTTPS host check, so out of reach of the mocked server in tests/.
+// Behind fixed Meta hosts, so out of reach of the mocked server in tests/.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +499,28 @@ mod tests {
         Mock::given(any()).respond_with(reply).mount(&server).await;
         let url = Url::parse(&server.uri()).unwrap();
         (server, url)
+    }
+
+    #[tokio::test]
+    async fn exchanges_codes_without_leaking_the_secret() {
+        let token = ResponseTemplate::new(200).set_body_json(json!({"access_token": "tok"}));
+        let (server, url) = server(token).await;
+        let params = json!({"client_id": "app1", "client_secret": "hush", "redirect_uri": null});
+        assert_eq!(exchange(url.as_str(), params.clone()).await.unwrap(), "tok");
+        let request = server.received_requests().await.unwrap().pop().unwrap();
+        assert_eq!(request.method.as_str(), "GET");
+        assert_eq!(
+            request.url.query(),
+            Some("client_id=app1&client_secret=hush")
+        );
+        assert!(request.headers.get("authorization").is_none());
+
+        let error = exchange("http://127.0.0.1:9", params).await.unwrap_err();
+        assert!(!error.message.contains("hush"), "{}", error.message);
+
+        let (_empty, url) = self::server(ResponseTemplate::new(200).set_body_json(json!({}))).await;
+        let error = exchange(url.as_str(), Value::Null).await.unwrap_err();
+        assert!(error.message.contains("no access token"));
     }
 
     #[tokio::test]
