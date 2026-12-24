@@ -281,6 +281,14 @@ async def test_send_text() -> None:
                           "reply_to": {"mid": "m0"}}
 
 
+async def test_send_media() -> None:
+    graph = Graph()
+    await graph.client().send_media("u1", "video", "https://x/y.mp4")
+    assert graph.body == {"recipient": {"id": "u1"}, "message": {
+        "attachment": {"type": "video", "payload": {"url": "https://x/y.mp4"}}}}
+    assert graph.last.extensions["timeout"]["read"] == 90
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

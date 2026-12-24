@@ -4,6 +4,9 @@ import httpx
 
 from ._base import _Base
 
+# Meta fetches the file while the call waits, and gives up on a video only after 75 seconds.
+MEDIA_TIMEOUT = 90.0
+
 
 class MessagesAPI(_Base):
     # Meta documents POST /<IG_ID>/messages for Unified Login and says most bodies stay the same,
@@ -25,3 +28,13 @@ class MessagesAPI(_Base):
                         ig_id: str | None = None) -> dict:
         """Text or a link, at most 1,000 bytes of UTF-8 (not characters)."""
         return await self.send(to, {"text": text}, reply_to=reply_to, ig_id=ig_id)
+
+    async def send_media(self, to: str, kind: str, url: str, *, reply_to: str | None = None,
+                         ig_id: str | None = None) -> dict:
+        """`kind`: image (png, jpeg; 8 MB), video (mp4, ogg, avi, mov, webm), audio (aac, m4a,
+        wav, mp4), or file (pdf), each of the last three up to 25 MB. Meta downloads `url`, so it
+        must be public.
+
+        Unverified for Unified Login: Meta shows this body only for the other login types."""
+        message = {"attachment": {"type": kind, "payload": {"url": url}}}
+        return await self.send(to, message, reply_to=reply_to, timeout=MEDIA_TIMEOUT, ig_id=ig_id)
