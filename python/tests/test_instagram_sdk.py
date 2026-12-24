@@ -274,6 +274,13 @@ async def test_send() -> None:
     assert graph.last.extensions["timeout"]["read"] == 5
 
 
+async def test_send_text() -> None:
+    graph = Graph()
+    await graph.client().send_text("u1", "h\u00e9 \U0001f44b", reply_to="m0")
+    assert graph.body == {"recipient": {"id": "u1"}, "message": {"text": "h\u00e9 \U0001f44b"},
+                          "reply_to": {"mid": "m0"}}
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

@@ -20,3 +20,8 @@ class MessagesAPI(_Base):
         if reply_to:
             payload["reply_to"] = {"mid": reply_to}
         return await self.request("POST", f"{self._ig(ig_id)}/messages", json=payload, timeout=timeout)
+
+    async def send_text(self, to: str, text: str, *, reply_to: str | None = None,
+                        ig_id: str | None = None) -> dict:
+        """Text or a link, at most 1,000 bytes of UTF-8 (not characters)."""
+        return await self.send(to, {"text": text}, reply_to=reply_to, ig_id=ig_id)
