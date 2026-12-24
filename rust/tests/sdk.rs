@@ -255,3 +255,32 @@ async fn paginates_until_there_is_no_next_page() {
     }
     assert_eq!(s.received_requests().await.unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn never_sends_the_token_to_untrusted_media_hosts() {
+    for url in [
+        "https://evil.example/f",
+        "http://lookaside.fbsbx.com/f",
+        "https://evilfbsbx.com/f",
+        "https://lookaside.fbsbx.com.evil.example/f",
+        "https://lookaside.fbsbx.com:8443/f",
+        "https://user:pw@lookaside.fbsbx.com/f",
+        "https://evil.example/?x=.fbsbx.com",
+        "https://evil.example#.fbsbx.com",
+        r"https://evil.example\.fbsbx.com/f",
+        "https://lookaside.fbsbx.com:bad/f",
+        "https://[bad",
+        "not a url",
+        "",
+    ] {
+        let error = Instagram::new("tok")
+            .download_media(url, None)
+            .await
+            .expect_err(url);
+        assert!(
+            error.message.contains("Untrusted"),
+            "{url}: {}",
+            error.message
+        );
+    }
+}

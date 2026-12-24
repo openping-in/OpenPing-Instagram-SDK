@@ -8,14 +8,19 @@ use std::fmt;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use reqwest::{Method, redirect};
+use reqwest::{Method, Url, redirect};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
+pub use bytes::Bytes;
 pub use serde_json;
 
 pub const GRAPH_URL: &str = "https://graph.facebook.com";
 pub const DEFAULT_GRAPH_VERSION: &str = "v27.0";
+
+/// Webhook attachment URLs live here (`https://lookaside.fbsbx.com/ig_messaging_cdn/...`); the
+/// access token is never sent to any other host.
+pub const MEDIA_HOSTS: [&str; 1] = [".fbsbx.com"];
 
 /// Throttling: Meta refused the call, so nothing was sent. 368 (temporary policy block) is left
 /// out on purpose: resending into it prolongs the block. See
@@ -103,6 +108,15 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+fn fail(message: &str) -> Error {
+    Error::new(
+        502,
+        json!({"error": {"message": message}}),
+        &Method::GET,
+        Some(false),
+    )
+}
 
 fn unreached(err: reqwest::Error, method: &Method) -> Error {
     // Neither a refused connection nor an unbuildable request sent anything.
@@ -316,5 +330,162 @@ impl Pager<'_> {
                 self.items = items.into_iter();
             }
         }
+    }
+}
+
+fn trusted_media_url(url: &str) -> Result<Url> {
+    Url::parse(url)
+        .ok()
+        .filter(|u| {
+            u.scheme() == "https"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.port().is_none()
+                && u.host_str()
+                    .is_some_and(|h| MEDIA_HOSTS.iter().any(|s| h.ends_with(s)))
+        })
+        .ok_or_else(|| fail("Untrusted media URL"))
+}
+
+impl Instagram {
+    /// Stream a webhook attachment's URL in chunks. The token is only ever sent to Meta's own
+    /// HTTPS media host, redirects are refused, and `max_bytes` stops oversized files.
+    ///
+    /// Unverified for Unified Login: Meta doesn't document how to download these URLs.
+    pub async fn iter_media(&self, url: &str, max_bytes: Option<u64>) -> Result<MediaStream> {
+        self.open_media(trusted_media_url(url)?, max_bytes).await
+    }
+
+    async fn open_media(&self, url: Url, max_bytes: Option<u64>) -> Result<MediaStream> {
+        // A dedicated client: a shared one may follow redirects and carry the token along.
+        let response = http_client()
+            .get(url)
+            .bearer_auth(&self.access_token)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|e| unreached(e, &Method::GET))?;
+        if response.status().is_redirection() {
+            return Err(fail("Media redirects are not followed"));
+        }
+        if response.status().as_u16() >= 400 {
+            let error = parse(response, &Method::GET).await.err();
+            return Err(error.unwrap_or_else(|| fail("Media download failed")));
+        }
+        if let (Some(max), Some(length)) = (max_bytes, response.content_length()) {
+            if length > max {
+                return Err(fail("Media exceeds the size limit"));
+            }
+        }
+        Ok(MediaStream {
+            response,
+            max_bytes,
+            size: 0,
+        })
+    }
+
+    /// Whole file in memory; use `iter_media` to stream large files to disk.
+    pub async fn download_media(&self, url: &str, max_bytes: Option<u64>) -> Result<Vec<u8>> {
+        self.iter_media(url, max_bytes).await?.read().await
+    }
+}
+
+/// A media download in progress; see [`Instagram::iter_media`].
+pub struct MediaStream {
+    response: reqwest::Response,
+    max_bytes: Option<u64>,
+    size: u64,
+}
+
+impl MediaStream {
+    pub async fn chunk(&mut self) -> Result<Option<Bytes>> {
+        let chunk = self
+            .response
+            .chunk()
+            .await
+            .map_err(|e| unreached(e, &Method::GET))?;
+        if let Some(chunk) = &chunk {
+            self.size += chunk.len() as u64;
+            if self.max_bytes.is_some_and(|max| self.size > max) {
+                return Err(fail("Media exceeds the size limit"));
+            }
+        }
+        Ok(chunk)
+    }
+
+    async fn read(mut self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Some(chunk) = self.chunk().await? {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+}
+
+// Behind the HTTPS host check, so out of reach of the mocked server in tests/.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+    async fn server(reply: ResponseTemplate) -> (MockServer, Url) {
+        let server = MockServer::start().await;
+        Mock::given(any()).respond_with(reply).mount(&server).await;
+        let url = Url::parse(&server.uri()).unwrap();
+        (server, url)
+    }
+
+    #[tokio::test]
+    async fn downloads_media() {
+        let ig = Instagram::new("tok");
+        let (server, url) = server(ResponseTemplate::new(200).set_body_bytes("bytes")).await;
+        let media = ig.open_media(url.clone(), Some(5)).await.unwrap();
+        assert_eq!(media.read().await.unwrap(), b"bytes");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests[0].headers.get("authorization").unwrap(),
+            "Bearer tok"
+        );
+
+        let error = ig.open_media(url.clone(), Some(3)).await.err().unwrap();
+        assert!(error.message.contains("size limit"));
+        // No content-length to go by: stopped mid-stream.
+        let mut unsized_media = ig.open_media(url, None).await.unwrap();
+        unsized_media.max_bytes = Some(3);
+        assert!(
+            unsized_media
+                .read()
+                .await
+                .unwrap_err()
+                .message
+                .contains("size limit")
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_media_redirects_and_reports_errors() {
+        let ig = Instagram::new("tok");
+        let (elsewhere, to) = server(ResponseTemplate::new(200)).await;
+        let moved = ResponseTemplate::new(302).insert_header("location", to.as_str());
+        let (_moved, url) = server(moved).await;
+        assert!(
+            ig.open_media(url, None)
+                .await
+                .err()
+                .unwrap()
+                .message
+                .contains("redirect")
+        );
+        assert!(elsewhere.received_requests().await.unwrap().is_empty());
+
+        let (_gone, url) = server(ResponseTemplate::new(404)).await;
+        let error = ig.open_media(url, None).await.err().unwrap();
+        assert_eq!((error.status, error.retryable), (404, false));
+    }
+
+    #[test]
+    fn trusts_metas_media_host() {
+        let url = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1&signature=s";
+        assert_eq!(trusted_media_url(url).unwrap().as_str(), url);
     }
 }
