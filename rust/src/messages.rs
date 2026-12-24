@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use crate::{Instagram, Result};
 
+/// Meta fetches the file while the call waits, and gives up on a video only after 75 seconds.
+pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// `reply_to` (a message ID) is unverified for Unified Login.
 #[derive(Debug, Clone, Default)]
 pub struct SendOptions {
@@ -38,5 +41,22 @@ impl Instagram {
     /// Text or a link, at most 1,000 bytes of UTF-8 (not characters).
     pub async fn send_text(&self, to: &str, text: &str, options: SendOptions) -> Result<Value> {
         self.send(to, json!({"text": text}), options).await
+    }
+
+    /// `kind`: image (png, jpeg; 8 MB), video (mp4, ogg, avi, mov, webm), audio (aac, m4a, wav,
+    /// mp4), or file (pdf), each of the last three up to 25 MB. Meta downloads `url`, so it must
+    /// be public. The timeout defaults to [`MEDIA_TIMEOUT`].
+    ///
+    /// Unverified for Unified Login: Meta shows this body only for the other login types.
+    pub async fn send_media(
+        &self,
+        to: &str,
+        kind: &str,
+        url: &str,
+        mut options: SendOptions,
+    ) -> Result<Value> {
+        options.timeout.get_or_insert(MEDIA_TIMEOUT);
+        let message = json!({"attachment": {"type": kind, "payload": {"url": url}}});
+        self.send(to, message, options).await
     }
 }

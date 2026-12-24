@@ -17,7 +17,7 @@ mod messages;
 
 pub use account::PROFILE_FIELDS;
 pub use bytes::Bytes;
-pub use messages::SendOptions;
+pub use messages::{MEDIA_TIMEOUT, SendOptions};
 pub use serde_json;
 
 pub const GRAPH_URL: &str = "https://graph.facebook.com";

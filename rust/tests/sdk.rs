@@ -444,3 +444,22 @@ async fn sends_text() {
         json!({"recipient": {"id": "u1"}, "message": {"text": "h\u{e9} \u{1f44b}"}, "reply_to": {"mid": "m0"}})
     );
 }
+
+#[tokio::test]
+async fn sends_media() {
+    // Slower than the client's timeout: media gets a longer one.
+    let s = MockServer::start().await;
+    let reply = ResponseTemplate::new(200)
+        .set_body_json(json!({}))
+        .set_delay(Duration::from_millis(300));
+    Mock::given(any()).respond_with(reply).mount(&s).await;
+    let ig = client(&s).timeout(Duration::from_millis(50));
+    ig.send_media("u1", "video", "https://x/y.mp4", SendOptions::default())
+        .await
+        .unwrap();
+    let attachment = json!({"type": "video", "payload": {"url": "https://x/y.mp4"}});
+    assert_eq!(
+        body(&last(&s).await),
+        json!({"recipient": {"id": "u1"}, "message": {"attachment": attachment}})
+    );
+}
