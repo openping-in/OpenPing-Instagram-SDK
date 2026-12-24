@@ -169,6 +169,19 @@ pub fn verify_signature(app_secret: &str, body: &[u8], signature_header: Option<
     }
 }
 
+/// Webhook setup handshake: the `hub.challenge` to echo back, or None to reject (403).
+pub fn verify_challenge(
+    mode: Option<&str>,
+    token: Option<&str>,
+    challenge: Option<&str>,
+    verify_token: &str,
+) -> Option<String> {
+    let ok = !verify_token.is_empty()
+        && mode == Some("subscribe")
+        && constant_time_eq(token.unwrap_or("").as_bytes(), verify_token.as_bytes());
+    ok.then(|| challenge.unwrap_or("").to_owned())
+}
+
 /// Query string from a JSON object; Graph expects arrays and objects in it as JSON.
 fn query(values: Value) -> Vec<(String, String)> {
     let Value::Object(map) = values else {

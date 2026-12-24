@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use openping_instagram::{Error, Instagram, verify_signature};
+use openping_instagram::{Error, Instagram, verify_challenge, verify_signature};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -305,4 +305,14 @@ fn verifies_webhook_signatures() {
     ] {
         assert!(!verify_signature("secret", b"{}", header));
     }
+}
+
+#[test]
+fn verifies_webhook_challenges() {
+    let check =
+        |mode, token, expected| verify_challenge(Some(mode), Some(token), Some("42"), expected);
+    assert_eq!(check("subscribe", "v", "v").as_deref(), Some("42"));
+    assert_eq!(check("subscribe", "v", "x"), None);
+    assert_eq!(check("other", "v", "v"), None);
+    assert_eq!(check("subscribe", "", ""), None);
 }
