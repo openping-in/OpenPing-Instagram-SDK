@@ -229,6 +229,16 @@ async def test_exchange_code() -> None:
     assert "no access token" in (await error_of(exchange(Graph()))).message
 
 
+async def test_list_accounts() -> None:
+    graph = Graph()
+    await graph.client().list_accounts()
+    assert graph.last.method == "GET"
+    assert str(graph.last.url) == (
+        "https://graph.facebook.com/v27.0/me/assigned_instagram_accounts?fields=id%2Cusername")
+    await graph.client().list_accounts(limit=5, after="c1")
+    assert dict(graph.last.url.params) == {"fields": "id,username", "limit": "5", "after": "c1"}
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):
