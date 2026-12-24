@@ -2,6 +2,238 @@
 //!
 //! The Rust port of the `openping-instagram` Python package; same endpoints, same behaviour.
 //! Docs: <https://developers.facebook.com/documentation/instagram-platform/llms.txt>
+//! Anything not wrapped here: [`Instagram::request`].
+
+use std::fmt;
+use std::time::Duration;
+
+use reqwest::{Method, redirect};
+use serde_json::{Value, json};
+
+pub use serde_json;
 
 pub const GRAPH_URL: &str = "https://graph.facebook.com";
 pub const DEFAULT_GRAPH_VERSION: &str = "v27.0";
+
+/// Throttling: Meta refused the call, so nothing was sent. 368 (temporary policy block) is left
+/// out on purpose: resending into it prolongs the block. See
+/// <https://developers.facebook.com/docs/graph-api/guides/error-handling>,
+/// <https://developers.facebook.com/docs/graph-api/overview/rate-limiting>, and
+/// <https://developers.facebook.com/documentation/business-messaging/messenger-platform/error-codes>.
+pub const RETRYABLE_CODES: [i64; 6] = [4, 17, 341, 613, 80002, 80006];
+
+/// "Unknown" and "service" errors. Meta documents code 1 coming back for messages that were
+/// delivered (subcode 1357046), so after a write these don't prove that nothing was sent.
+pub const UNCERTAIN_CODES: [i64; 2] = [1, 2];
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A non-2xx response, a 200 carrying an `error` object, or no response at all.
+///
+/// `retryable`: sending the same request again is safe and may succeed (connection never made,
+/// 429, a throttling code, or any temporary failure of a read). `maybe_sent`: a write went out
+/// and its outcome is unknown (no answer, 5xx, or an unknown error), so a message may have been
+/// delivered; don't resend it blindly. Never both.
+#[derive(Debug, Clone)]
+pub struct Error {
+    pub status: u16,
+    pub payload: Value,
+    pub code: Option<i64>,
+    pub subcode: Option<i64>,
+    pub title: Option<String>,
+    pub message: String,
+    pub retryable: bool,
+    pub maybe_sent: bool,
+}
+
+/// (retryable, maybe_sent)
+fn classify(status: u16, code: Option<i64>, transient: bool, method: &Method) -> (bool, bool) {
+    if status == 429 || code.is_some_and(|c| RETRYABLE_CODES.contains(&c)) {
+        return (true, false);
+    }
+    if status >= 500 || code.is_some_and(|c| UNCERTAIN_CODES.contains(&c)) {
+        let read = method == Method::GET;
+        return (read, !read);
+    }
+    (transient, false)
+}
+
+impl Error {
+    /// `retryable` overrides the classification for errors that never reached Meta.
+    fn new(status: u16, payload: Value, method: &Method, retryable: Option<bool>) -> Self {
+        let error = payload.get("error").cloned().unwrap_or_default();
+        let code = error.get("code").and_then(Value::as_i64);
+        let text = |key: &str| {
+            error
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let transient = error.get("is_transient") == Some(&Value::Bool(true));
+        let (retryable, maybe_sent) =
+            retryable.map_or_else(|| classify(status, code, transient, method), |r| (r, false));
+        Self {
+            status,
+            code,
+            subcode: error.get("error_subcode").and_then(Value::as_i64),
+            title: text("error_user_title"),
+            // error_user_msg is the human-readable one; `message` is the generic fallback.
+            message: text("error_user_msg")
+                .or_else(|| text("message"))
+                .unwrap_or_else(|| "Instagram API request failed".into()),
+            retryable,
+            maybe_sent,
+            payload,
+        }
+    }
+
+    pub fn detail(&self) -> Value {
+        json!({"message": self.message, "title": self.title, "code": self.code,
+               "subcode": self.subcode, "retryable": self.retryable, "maybe_sent": self.maybe_sent})
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn unreached(err: reqwest::Error, method: &Method) -> Error {
+    // Neither a refused connection nor an unbuildable request sent anything.
+    let unsent = (err.is_connect() || err.is_builder()).then_some(err.is_connect());
+    // without_url: the query may carry appsecret_proof or client_secret.
+    let message = format!("Could not reach the Graph API: {}", err.without_url());
+    Error::new(502, json!({"error": {"message": message}}), method, unsent)
+}
+
+async fn parse(response: reqwest::Response, method: &Method) -> Result<Value> {
+    let status = response.status().as_u16();
+    let body = response.bytes().await.map_err(|e| unreached(e, method))?;
+    // Non-object bodies (e.g. from a proxy) count as empty so they can't escape Error.
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        _ => json!({}),
+    };
+    // 3xx too: redirects aren't followed, and an unsent message must not look sent.
+    if status >= 300 || payload.get("error").is_some() {
+        return Err(Error::new(status, payload, method, None));
+    }
+    Ok(payload)
+}
+
+/// Query string from a JSON object; Graph expects arrays and objects in it as JSON.
+fn query(values: Value) -> Vec<(String, String)> {
+    let Value::Object(map) = values else {
+        return Vec::new();
+    };
+    map.into_iter()
+        .filter_map(|(k, v)| match v {
+            Value::Null => None,
+            Value::String(s) => Some((k, s)),
+            other => Some((k, other.to_string())),
+        })
+        .collect()
+}
+
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("TLS backend is available")
+}
+
+/// One access token. Cheap to clone; clone and set `ig_id` to act on another account the token
+/// covers with the same client.
+#[derive(Clone)]
+pub struct Instagram {
+    access_token: String,
+    #[allow(dead_code)]
+    ig_id: String,
+    graph_url: String,
+    graph_version: String,
+    timeout: Duration,
+    client: reqwest::Client,
+}
+
+impl Instagram {
+    pub fn new(access_token: impl Into<String>) -> Self {
+        Self {
+            access_token: access_token.into(),
+            ig_id: String::new(),
+            graph_url: GRAPH_URL.into(),
+            graph_version: DEFAULT_GRAPH_VERSION.into(),
+            timeout: Duration::from_secs(30),
+            client: http_client(),
+        }
+    }
+
+    /// The Instagram professional account for methods that act on one.
+    pub fn ig_id(mut self, ig_id: impl Into<String>) -> Self {
+        self.ig_id = ig_id.into();
+        self
+    }
+
+    pub fn graph_version(mut self, version: impl Into<String>) -> Self {
+        self.graph_version = version.into();
+        self
+    }
+
+    /// Point at a proxy or a test server instead of graph.facebook.com.
+    pub fn graph_url(mut self, url: impl Into<String>) -> Self {
+        self.graph_url = url.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Share one connection pool across many clients. Build it with
+    /// `redirect(Policy::none())`: a followed redirect can send a message twice.
+    pub fn client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
+    }
+
+    async fn call_graph(
+        &self,
+        method: Method,
+        path: &str,
+        params: Value,
+        json: Option<Value>,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
+        let mut req = self
+            .client
+            .request(
+                method.clone(),
+                format!("{}/{}/{}", self.graph_url, self.graph_version, path),
+            )
+            .bearer_auth(&self.access_token)
+            .query(&query(params))
+            .timeout(timeout.unwrap_or(self.timeout));
+        if let Some(json) = json {
+            req = req.json(&json);
+        }
+        let response = req.send().await.map_err(|e| unreached(e, &method))?;
+        parse(response, &method).await
+    }
+
+    /// Call any Graph API path. `params` is a JSON object for the query string (Null for none);
+    /// `json` is the request body, if any.
+    pub async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        params: Value,
+        json: Option<Value>,
+    ) -> Result<Value> {
+        self.call_graph(method, path, params, json, None).await
+    }
+}

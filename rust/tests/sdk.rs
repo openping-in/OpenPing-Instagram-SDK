@@ -1,0 +1,202 @@
+use std::time::Duration;
+
+use openping_instagram::{Error, Instagram};
+use reqwest::Method;
+use serde_json::{Value, json};
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+async fn server(status: u16, body: Value) -> MockServer {
+    let server = MockServer::start().await;
+    let reply = ResponseTemplate::new(status).set_body_json(body);
+    Mock::given(any()).respond_with(reply).mount(&server).await;
+    server
+}
+
+fn client(server: &MockServer) -> Instagram {
+    Instagram::new("tok").ig_id("ig1").graph_url(server.uri())
+}
+
+async fn last(server: &MockServer) -> Request {
+    server.received_requests().await.unwrap().pop().unwrap()
+}
+
+fn body(req: &Request) -> Value {
+    serde_json::from_slice(&req.body).unwrap()
+}
+
+fn params(req: &Request) -> Value {
+    req.url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), Value::from(v.into_owned())))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+const SAFE: (bool, bool) = (true, false);
+const UNSURE: (bool, bool) = (false, true);
+const FINAL: (bool, bool) = (false, false);
+
+fn flags(error: &Error) -> (bool, bool) {
+    (error.retryable, error.maybe_sent)
+}
+
+async fn error_with(status: u16, error: Value, method: Method) -> Error {
+    let s = server(status, json!({"error": error})).await;
+    client(&s)
+        .request(method, "ig1/messages", Value::Null, None)
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn classifies_errors() {
+    // Throttled: Meta refused it, so a message can be sent again.
+    for code in [4, 17, 341, 613, 80002, 80006] {
+        assert_eq!(
+            flags(&error_with(400, json!({"code": code}), Method::POST).await),
+            SAFE,
+            "{code}"
+        );
+    }
+    assert_eq!(flags(&error_with(429, json!({}), Method::POST).await), SAFE);
+
+    // Unknown outcome: only reads may be repeated.
+    for (status, error) in [
+        (500, json!({})),
+        (502, json!({})),
+        (503, json!({})),
+        (504, json!({})),
+        (500, json!({"code": 2, "is_transient": true})),
+        (400, json!({"code": 1, "error_subcode": 1357046})),
+    ] {
+        assert_eq!(
+            flags(&error_with(status, error.clone(), Method::POST).await),
+            UNSURE,
+            "{status} {error}"
+        );
+        assert_eq!(
+            flags(&error_with(status, error.clone(), Method::GET).await),
+            SAFE,
+            "{status} {error}"
+        );
+    }
+
+    // Refused for good: outside the window, blocked user, bad token, messaging access off.
+    for (code, subcode) in [
+        (10, 2534022),
+        (551, 1545041),
+        (190, 0),
+        (200, 2534041),
+        (368, 0),
+    ] {
+        let error = json!({"code": code, "error_subcode": subcode});
+        assert_eq!(
+            flags(&error_with(400, error, Method::POST).await),
+            FINAL,
+            "{code}"
+        );
+    }
+    let transient = json!({"code": 100, "is_transient": true});
+    assert_eq!(flags(&error_with(400, transient, Method::POST).await), SAFE);
+
+    let error = json!({"code": 10, "error_subcode": 2534022, "message": "raw", "error_user_msg": "Outside the window"});
+    let error = error_with(400, error, Method::POST).await;
+    assert_eq!(error.status, 400);
+    assert_eq!(
+        error.detail(),
+        json!({"message": "Outside the window", "title": null, "code": 10, "subcode": 2534022,
+               "retryable": false, "maybe_sent": false})
+    );
+    assert_eq!(
+        error_with(400, json!("not an object"), Method::GET)
+            .await
+            .message,
+        "Instagram API request failed"
+    );
+}
+
+#[tokio::test]
+async fn sends_requests() {
+    let s = server(200, json!({"success": true})).await;
+    let raw = client(&s)
+        .request(
+            Method::POST,
+            "x/y",
+            json!({"a": 1, "b": null, "c": ["d"]}),
+            Some(json!({"b": 2})),
+        )
+        .await;
+    assert_eq!(raw.unwrap(), json!({"success": true}));
+    let req = last(&s).await;
+    assert_eq!(
+        (req.method.as_str(), req.url.path()),
+        ("POST", "/v27.0/x/y")
+    );
+    assert_eq!(params(&req), json!({"a": "1", "c": r#"["d"]"#}));
+    assert_eq!(req.headers.get("authorization").unwrap(), "Bearer tok");
+    assert_eq!(body(&req), json!({"b": 2}));
+
+    client(&s)
+        .graph_version("v99.0")
+        .request(Method::GET, "x", Value::Null, None)
+        .await
+        .unwrap();
+    assert_eq!(last(&s).await.url.path(), "/v99.0/x");
+
+    let s = server(200, json!(["proxy"])).await;
+    assert_eq!(
+        client(&s)
+            .request(Method::GET, "x", Value::Null, None)
+            .await
+            .unwrap(),
+        json!({})
+    );
+    let error = error_with(200, json!({"code": 100}), Method::GET).await;
+    assert_eq!((error.status, error.code), (200, Some(100)));
+}
+
+#[tokio::test]
+async fn redirects_are_errors_and_not_followed() {
+    let elsewhere = server(200, json!({"message_id": "m1"})).await;
+    let s = MockServer::start().await;
+    let reply = ResponseTemplate::new(307).insert_header("location", elsewhere.uri().as_str());
+    Mock::given(any()).respond_with(reply).mount(&s).await;
+    let error = client(&s)
+        .request(Method::POST, "ig1/messages", Value::Null, Some(json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, 307);
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn classifies_lost_requests() {
+    // Nothing listens on port 9 here: the connection is refused, so nothing was sent.
+    let refused = Instagram::new("tok").graph_url("http://127.0.0.1:9");
+    let error = refused
+        .request(Method::POST, "ig1/messages", Value::Null, None)
+        .await
+        .unwrap_err();
+    assert_eq!(flags(&error), SAFE);
+
+    let s = MockServer::start().await;
+    let reply = ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
+    Mock::given(any()).respond_with(reply).mount(&s).await;
+    let slow = client(&s).timeout(Duration::from_millis(200));
+    let error = slow
+        .request(Method::POST, "ig1/messages", json!({"x": "hush"}), None)
+        .await
+        .unwrap_err();
+    assert_eq!(flags(&error), UNSURE);
+    assert!(!error.message.contains("hush"));
+    assert_eq!(
+        flags(
+            &slow
+                .request(Method::GET, "x", Value::Null, None)
+                .await
+                .unwrap_err()
+        ),
+        SAFE
+    );
+}
