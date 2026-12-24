@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import hmac
 import json
 
 import httpx
@@ -104,6 +106,15 @@ async def test_lost_requests() -> None:
     for exc in (httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("closed")):
         assert await lost(exc) == UNSURE
         assert await lost(exc, "get") == SAFE
+
+
+async def test_appsecret_proof() -> None:
+    graph = Graph()
+    await graph.client(app_secret="s3").request("GET", "x", params={"a": 1})
+    proof = hmac.new(b"s3", b"tok", hashlib.sha256).hexdigest()
+    assert dict(graph.last.url.params) == {"a": "1", "appsecret_proof": proof}
+    await graph.client().request("GET", "x")
+    assert "appsecret_proof" not in graph.last.url.params
 
 
 async def main() -> None:
