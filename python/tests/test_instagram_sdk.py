@@ -248,6 +248,17 @@ async def test_subscriptions() -> None:
     assert graph.last.method == "DELETE" and graph.last.url.path == "/v27.0/ig2/subscribed_apps"
 
 
+async def test_get_user_profile() -> None:
+    graph = Graph()
+    await graph.client().get_user_profile("u1")
+    assert graph.last.method == "GET" and graph.last.url.path == "/v27.0/u1"
+    assert graph.last.url.params["fields"] == (
+        "name,username,profile_pic,is_verified_user,follower_count,"
+        "is_user_follow_business,is_business_follow_user")
+    await graph.client().get_user_profile("u1", fields="name")
+    assert graph.last.url.params["fields"] == "name"
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):
