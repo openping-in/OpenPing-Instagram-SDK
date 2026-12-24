@@ -239,6 +239,15 @@ async def test_list_accounts() -> None:
     assert dict(graph.last.url.params) == {"fields": "id,username", "limit": "5", "after": "c1"}
 
 
+async def test_subscriptions() -> None:
+    graph = Graph()
+    await graph.client().subscribe(["messages", "messaging_seen"])
+    assert graph.last.method == "POST" and graph.last.url.path == "/v27.0/ig1/subscribed_apps"
+    assert dict(graph.last.url.params) == {"subscribed_fields": "messages,messaging_seen"}
+    await graph.client().unsubscribe(ig_id="ig2")
+    assert graph.last.method == "DELETE" and graph.last.url.path == "/v27.0/ig2/subscribed_apps"
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):
