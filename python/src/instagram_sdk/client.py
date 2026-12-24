@@ -5,9 +5,10 @@ import httpx
 from ._base import DEFAULT_GRAPH_VERSION, GRAPH_URL, _query
 from .account import AccountAPI
 from .errors import _error, _parse, _unreached
+from .messages import MessagesAPI
 
 
-class Instagram(AccountAPI):
+class Instagram(MessagesAPI, AccountAPI):
     """One access token. Pass a shared `client` to pool connections across many sends; without
     one, each call opens and closes its own.
 

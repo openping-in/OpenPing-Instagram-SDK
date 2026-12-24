@@ -259,6 +259,21 @@ async def test_get_user_profile() -> None:
     assert graph.last.url.params["fields"] == "name"
 
 
+async def test_send() -> None:
+    graph = Graph(httpx.Response(200, json={"recipient_id": "u1", "message_id": "m1"}))
+    ig = graph.client()
+    heart = {"attachment": {"type": "like_heart"}}
+    assert (await ig.send("u1", heart))["message_id"] == "m1"
+    assert str(graph.last.url) == "https://graph.facebook.com/v27.0/ig1/messages"
+    assert graph.last.method == "POST" and graph.last.headers["authorization"] == "Bearer tok"
+    assert graph.body == {"recipient": {"id": "u1"}, "message": heart}
+
+    await ig.send("u1", heart, reply_to="m0", ig_id="ig2", timeout=5)
+    assert graph.last.url.path == "/v27.0/ig2/messages"
+    assert graph.body == {"recipient": {"id": "u1"}, "message": heart, "reply_to": {"mid": "m0"}}
+    assert graph.last.extensions["timeout"]["read"] == 5
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):
