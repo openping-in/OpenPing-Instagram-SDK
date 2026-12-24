@@ -149,6 +149,44 @@ async def test_paginate() -> None:
     assert dict(graph.last.url.params) == {"fields": "id", "filter": '{"a": 1}', "after": "c1"}
 
 
+MEDIA_URL = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1&signature=s"
+
+
+async def test_media_download() -> None:
+    graph = Graph(httpx.Response(200, content=b"bytes"))
+    assert await graph.client().download_media(MEDIA_URL, max_bytes=5) == b"bytes"
+    assert str(graph.last.url) == MEDIA_URL
+    assert graph.last.headers["authorization"] == "Bearer tok"
+
+    assert "size limit" in (await error_of(graph.client().download_media(MEDIA_URL, max_bytes=3))).message
+
+    async def chunks():
+        yield b"by"
+        yield b"tes"
+
+    # No content-length: stopped mid-stream.
+    streamed = Graph(lambda _: httpx.Response(200, content=chunks()))
+    assert "size limit" in (await error_of(streamed.client().download_media(MEDIA_URL, max_bytes=3))).message
+
+    moved = Graph(httpx.Response(302, headers={"location": "https://evil.example/"}))
+    moved.http.follow_redirects = True
+    assert "redirect" in (await error_of(moved.client().download_media(MEDIA_URL))).message
+    assert len(moved.seen) == 1
+    gone = await error_of(Graph(httpx.Response(404)).client().download_media(MEDIA_URL))
+    assert gone.status_code == 404 and not gone.retryable
+
+
+async def test_token_never_goes_to_untrusted_media_hosts() -> None:
+    graph = Graph()
+    for url in ("https://evil.example/f", "http://lookaside.fbsbx.com/f", "https://evilfbsbx.com/f",
+                "https://lookaside.fbsbx.com.evil.example/f", "https://lookaside.fbsbx.com:8443/f",
+                "https://user:pw@lookaside.fbsbx.com/f", "https://evil.example/?x=.fbsbx.com",
+                "https://evil.example#.fbsbx.com", "https://evil.example\\.fbsbx.com/f",
+                "https://lookaside.fbsbx.com:bad/f", "https://[bad", "not a url", ""):
+        assert "Untrusted" in (await error_of(graph.client().download_media(url))).message, url
+    assert not graph.seen
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

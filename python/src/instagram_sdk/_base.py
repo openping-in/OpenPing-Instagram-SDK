@@ -9,10 +9,15 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from .errors import _parse, _unreached
+from .errors import _error, _parse, _unreached
 
 GRAPH_URL = "https://graph.facebook.com"
 DEFAULT_GRAPH_VERSION = "v27.0"
+
+# Webhook attachment URLs live here (https://lookaside.fbsbx.com/ig_messaging_cdn/...); the
+# access token is never sent to any other host.
+MEDIA_HOSTS = (".fbsbx.com",)
+_HOSTNAME = re.compile(r"[a-z0-9.-]+")  # httpx lets characters such as a backslash through
 
 _SECRET_PARAMS = re.compile(r"\b(access_token|appsecret_proof|client_secret|code|input_token|signature)=[^&#]*")
 
@@ -97,3 +102,46 @@ class _Base:
 
     def _ig(self, ig_id: str | None) -> str:
         return ig_id or self.ig_id
+
+    async def iter_media(self, url: str, *, max_bytes: int | None = None,
+                         chunk_size: int = 65536) -> AsyncIterator[bytes]:
+        """Stream a webhook attachment's URL in chunks. The token is only ever sent to Meta's own
+        HTTPS media host, redirects are refused, and `max_bytes` stops oversized files.
+
+        Unverified for Unified Login: Meta doesn't document how to download these URLs."""
+        try:
+            target = httpx.URL(url)
+        except httpx.InvalidURL:
+            raise _error("Untrusted media URL") from None
+        if (target.scheme != "https" or target.userinfo or target.port is not None
+                or not _HOSTNAME.fullmatch(target.host) or not target.host.endswith(MEDIA_HOSTS)):
+            raise _error("Untrusted media URL")
+        client = self.client or httpx.AsyncClient()
+        try:
+            async with client.stream(
+                "GET", target, headers={"Authorization": f"Bearer {self.access_token}"},
+                timeout=httpx.Timeout(120.0, connect=10.0), follow_redirects=False,
+            ) as response:
+                if response.is_redirect:
+                    raise _error("Media redirects are not followed")
+                if response.status_code >= 300:
+                    await response.aread()
+                    _parse(response)
+                length = response.headers.get("content-length")
+                if max_bytes is not None and length and length.isdigit() and int(length) > max_bytes:
+                    raise _error("Media exceeds the size limit")
+                size = 0
+                async for chunk in response.aiter_bytes(chunk_size):
+                    size += len(chunk)
+                    if max_bytes is not None and size > max_bytes:
+                        raise _error("Media exceeds the size limit")
+                    yield chunk
+        except httpx.HTTPError as exc:
+            raise _unreached(exc, "GET") from exc
+        finally:
+            if client is not self.client:
+                await client.aclose()
+
+    async def download_media(self, url: str, *, max_bytes: int | None = None) -> bytes:
+        """Whole file in memory; use iter_media to stream large files to disk."""
+        return b"".join([chunk async for chunk in self.iter_media(url, max_bytes=max_bytes)])
