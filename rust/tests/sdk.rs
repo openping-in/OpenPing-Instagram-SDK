@@ -336,3 +336,27 @@ async fn lists_accounts() {
         json!({"fields": "id,username", "limit": "5", "after": "c1"})
     );
 }
+
+#[tokio::test]
+async fn manages_subscriptions() {
+    let s = server(200, json!({"success": true})).await;
+    client(&s)
+        .subscribe(&["messages", "messaging_seen"])
+        .await
+        .unwrap();
+    let req = last(&s).await;
+    assert_eq!(
+        (req.method.as_str(), req.url.path()),
+        ("POST", "/v27.0/ig1/subscribed_apps")
+    );
+    assert_eq!(
+        params(&req),
+        json!({"subscribed_fields": "messages,messaging_seen"})
+    );
+    client(&s).ig_id("ig2").unsubscribe().await.unwrap();
+    let req = last(&s).await;
+    assert_eq!(
+        (req.method.as_str(), req.url.path()),
+        ("DELETE", "/v27.0/ig2/subscribed_apps")
+    );
+}

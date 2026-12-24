@@ -19,4 +19,23 @@ impl Instagram {
         self.request(Method::GET, "me/assigned_instagram_accounts", params, None)
             .await
     }
+
+    /// Send this account's webhooks to your app. `fields`: messages, message_reactions,
+    /// messaging_postbacks, messaging_referral, messaging_seen, ... . Also select them in the App
+    /// Dashboard.
+    pub async fn subscribe(&self, fields: &[&str]) -> Result<Value> {
+        let params = json!({"subscribed_fields": fields.join(",")});
+        self.request(
+            Method::POST,
+            &format!("{}/subscribed_apps", self.ig_id),
+            params,
+            None,
+        )
+        .await
+    }
+
+    pub async fn unsubscribe(&self) -> Result<Value> {
+        let path = format!("{}/subscribed_apps", self.ig_id);
+        self.request(Method::DELETE, &path, Value::Null, None).await
+    }
 }

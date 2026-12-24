@@ -247,7 +247,6 @@ fn http_client() -> reqwest::Client {
 #[derive(Clone)]
 pub struct Instagram {
     access_token: String,
-    #[allow(dead_code)]
     ig_id: String,
     graph_url: String,
     graph_version: String,
