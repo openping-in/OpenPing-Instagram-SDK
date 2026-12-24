@@ -478,3 +478,15 @@ async fn marks_messages_seen() {
         json!({"recipient": {"id": "u1"}, "sender_action": "mark_seen"})
     );
 }
+
+#[tokio::test]
+async fn sets_the_typing_indicator() {
+    let s = server(200, json!({"recipient_id": "u1"})).await;
+    client(&s).set_typing("u1", true).await.unwrap();
+    assert_eq!(
+        body(&last(&s).await),
+        json!({"recipient": {"id": "u1"}, "sender_action": "typing_on"})
+    );
+    client(&s).set_typing("u1", false).await.unwrap();
+    assert_eq!(body(&last(&s).await)["sender_action"], "typing_off");
+}

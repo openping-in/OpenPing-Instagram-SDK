@@ -75,4 +75,12 @@ impl Instagram {
     pub async fn mark_seen(&self, to: &str) -> Result<Value> {
         self.sender_action(to, "mark_seen").await
     }
+
+    /// Show or hide the typing indicator.
+    ///
+    /// Unverified for Unified Login: Meta shows this call only for the other login types.
+    pub async fn set_typing(&self, to: &str, on: bool) -> Result<Value> {
+        self.sender_action(to, if on { "typing_on" } else { "typing_off" })
+            .await
+    }
 }
