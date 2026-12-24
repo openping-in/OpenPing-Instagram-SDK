@@ -463,3 +463,18 @@ async fn sends_media() {
         json!({"recipient": {"id": "u1"}, "message": {"attachment": attachment}})
     );
 }
+
+#[tokio::test]
+async fn marks_messages_seen() {
+    let s = server(200, json!({"recipient_id": "u1"})).await;
+    client(&s).mark_seen("u1").await.unwrap();
+    let req = last(&s).await;
+    assert_eq!(
+        (req.method.as_str(), req.url.path()),
+        ("POST", "/v27.0/ig1/messages")
+    );
+    assert_eq!(
+        body(&req),
+        json!({"recipient": {"id": "u1"}, "sender_action": "mark_seen"})
+    );
+}

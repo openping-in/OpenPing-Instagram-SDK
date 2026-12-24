@@ -59,4 +59,20 @@ impl Instagram {
         let message = json!({"attachment": {"type": kind, "payload": {"url": url}}});
         self.send(to, message, options).await
     }
+
+    async fn sender_action(&self, to: &str, action: &str) -> Result<Value> {
+        // Meta rejects a sender action that shares a request with a message.
+        self.post_message(
+            json!({"recipient": {"id": to}, "sender_action": action}),
+            None,
+        )
+        .await
+    }
+
+    /// Show the customer's latest message as seen.
+    ///
+    /// Unverified for Unified Login: Meta shows this call only for the other login types.
+    pub async fn mark_seen(&self, to: &str) -> Result<Value> {
+        self.sender_action(to, "mark_seen").await
+    }
 }
