@@ -5,5 +5,9 @@ Anything not wrapped here: `await ig.request(method, path, params=..., json=...)
 
 from .client import Instagram
 from .errors import RETRYABLE_CODES, UNCERTAIN_CODES, InstagramError
+from .webhooks import verify_signature
 
-__all__ = ["RETRYABLE_CODES", "UNCERTAIN_CODES", "Instagram", "InstagramError"]
+__all__ = [
+    "RETRYABLE_CODES", "UNCERTAIN_CODES", "Instagram", "InstagramError",
+    "verify_signature",
+]

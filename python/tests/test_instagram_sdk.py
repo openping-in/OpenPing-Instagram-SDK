@@ -6,7 +6,7 @@ import logging
 
 import httpx
 
-from instagram_sdk import Instagram, InstagramError
+from instagram_sdk import Instagram, InstagramError, verify_signature
 
 
 def flags(status: int, error: dict | str, method: str = "POST") -> tuple[bool, bool]:
@@ -185,6 +185,17 @@ async def test_token_never_goes_to_untrusted_media_hosts() -> None:
                 "https://lookaside.fbsbx.com:bad/f", "https://[bad", "not a url", ""):
         assert "Untrusted" in (await error_of(graph.client().download_media(url))).message, url
     assert not graph.seen
+
+
+async def test_verify_signature() -> None:
+    def sign(secret: bytes) -> str:
+        return "sha256=" + hmac.new(secret, b"{}", hashlib.sha256).hexdigest()
+
+    assert verify_signature("secret", b"{}", sign(b"secret"))
+    assert not verify_signature("secret", b"{ }", sign(b"secret"))
+    assert not verify_signature("", b"{}", sign(b""))
+    for header in (None, "", "sha256=bad", "sha256=\u00e9", sign(b"other")):
+        assert not verify_signature("secret", b"{}", header)
 
 
 async def main() -> None:
