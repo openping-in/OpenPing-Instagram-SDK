@@ -6,7 +6,7 @@ import logging
 
 import httpx
 
-from instagram_sdk import Instagram, InstagramError, verify_signature
+from instagram_sdk import Instagram, InstagramError, verify_challenge, verify_signature
 
 
 def flags(status: int, error: dict | str, method: str = "POST") -> tuple[bool, bool]:
@@ -196,6 +196,14 @@ async def test_verify_signature() -> None:
     assert not verify_signature("", b"{}", sign(b""))
     for header in (None, "", "sha256=bad", "sha256=\u00e9", sign(b"other")):
         assert not verify_signature("secret", b"{}", header)
+
+
+async def test_verify_challenge() -> None:
+    params = {"hub.mode": "subscribe", "hub.verify_token": "v", "hub.challenge": "42"}
+    assert verify_challenge(params, "v") == "42"
+    assert verify_challenge(params, "x") is None
+    assert verify_challenge({**params, "hub.mode": "other"}, "v") is None
+    assert verify_challenge({**params, "hub.verify_token": ""}, "") is None
 
 
 async def main() -> None:
