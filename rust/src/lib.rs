@@ -152,6 +152,23 @@ fn hmac_hex(key: &str, data: &[u8]) -> String {
         .collect()
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Check a webhook's `X-Hub-Signature-256` header against the raw request body. Use the Meta
+/// app's secret, not the Instagram app's.
+pub fn verify_signature(app_secret: &str, body: &[u8], signature_header: Option<&str>) -> bool {
+    // An empty secret would accept a signature anyone can compute.
+    match signature_header {
+        Some(header) if !app_secret.is_empty() => {
+            let expected = format!("sha256={}", hmac_hex(app_secret, body));
+            constant_time_eq(expected.as_bytes(), header.as_bytes())
+        }
+        _ => false,
+    }
+}
+
 /// Query string from a JSON object; Graph expects arrays and objects in it as JSON.
 fn query(values: Value) -> Vec<(String, String)> {
     let Value::Object(map) = values else {

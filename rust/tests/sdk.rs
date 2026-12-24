@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use openping_instagram::{Error, Instagram};
+use openping_instagram::{Error, Instagram, verify_signature};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -282,5 +282,27 @@ async fn never_sends_the_token_to_untrusted_media_hosts() {
             "{url}: {}",
             error.message
         );
+    }
+}
+
+#[test]
+fn verifies_webhook_signatures() {
+    let good = format!("sha256={}", sign("secret", b"{}"));
+    let other = format!("sha256={}", sign("other", b"{}"));
+    assert!(verify_signature("secret", b"{}", Some(&good)));
+    assert!(!verify_signature("secret", b"{ }", Some(&good)));
+    assert!(!verify_signature(
+        "",
+        b"{}",
+        Some(&format!("sha256={}", sign("", b"{}")))
+    ));
+    for header in [
+        None,
+        Some(""),
+        Some("sha256=bad"),
+        Some("sha256=\u{e9}"),
+        Some(other.as_str()),
+    ] {
+        assert!(!verify_signature("secret", b"{}", header));
     }
 }
