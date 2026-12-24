@@ -289,6 +289,13 @@ async def test_send_media() -> None:
     assert graph.last.extensions["timeout"]["read"] == 90
 
 
+async def test_mark_seen() -> None:
+    graph = Graph()
+    await graph.client().mark_seen("u1")
+    assert graph.last.method == "POST" and graph.last.url.path == "/v27.0/ig1/messages"
+    assert graph.body == {"recipient": {"id": "u1"}, "sender_action": "mark_seen"}
+
+
 async def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

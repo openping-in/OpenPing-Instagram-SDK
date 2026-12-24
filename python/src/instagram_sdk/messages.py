@@ -38,3 +38,14 @@ class MessagesAPI(_Base):
         Unverified for Unified Login: Meta shows this body only for the other login types."""
         message = {"attachment": {"type": kind, "payload": {"url": url}}}
         return await self.send(to, message, reply_to=reply_to, timeout=MEDIA_TIMEOUT, ig_id=ig_id)
+
+    async def _sender_action(self, to: str, action: str, ig_id: str | None) -> dict:
+        # Meta rejects a sender action that shares a request with a message.
+        return await self.request("POST", f"{self._ig(ig_id)}/messages",
+                                  json={"recipient": {"id": to}, "sender_action": action})
+
+    async def mark_seen(self, to: str, *, ig_id: str | None = None) -> dict:
+        """Show the customer's latest message as seen.
+
+        Unverified for Unified Login: Meta shows this call only for the other login types."""
+        return await self._sender_action(to, "mark_seen", ig_id)
