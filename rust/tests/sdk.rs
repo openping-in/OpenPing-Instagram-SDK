@@ -316,3 +316,23 @@ fn verifies_webhook_challenges() {
     assert_eq!(check("other", "v", "v"), None);
     assert_eq!(check("subscribe", "", ""), None);
 }
+
+#[tokio::test]
+async fn lists_accounts() {
+    let s = server(200, json!({"data": []})).await;
+    client(&s).list_accounts(None, None, None).await.unwrap();
+    let req = last(&s).await;
+    assert_eq!(
+        (req.method.as_str(), req.url.path()),
+        ("GET", "/v27.0/me/assigned_instagram_accounts")
+    );
+    assert_eq!(params(&req), json!({"fields": "id,username"}));
+    client(&s)
+        .list_accounts(None, Some(5), Some("c1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        params(&last(&s).await),
+        json!({"fields": "id,username", "limit": "5", "after": "c1"})
+    );
+}
