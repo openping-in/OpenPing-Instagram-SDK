@@ -3,10 +3,17 @@ import hashlib
 import hmac
 import json
 import logging
+from unittest import mock
 
 import httpx
 
-from instagram_sdk import Instagram, InstagramError, verify_challenge, verify_signature
+from instagram_sdk import (
+    Instagram,
+    InstagramError,
+    exchange_code,
+    verify_challenge,
+    verify_signature,
+)
 
 
 def flags(status: int, error: dict | str, method: str = "POST") -> tuple[bool, bool]:
@@ -204,6 +211,22 @@ async def test_verify_challenge() -> None:
     assert verify_challenge(params, "x") is None
     assert verify_challenge({**params, "hub.mode": "other"}, "v") is None
     assert verify_challenge({**params, "hub.verify_token": ""}, "") is None
+
+
+async def test_exchange_code() -> None:
+    async def exchange(graph: Graph, **kwargs) -> str:
+        with mock.patch("instagram_sdk.client.httpx.AsyncClient", lambda **_: graph.http):
+            return await exchange_code("c0de", app_id="app1", app_secret="s3", **kwargs)
+
+    graph = Graph(httpx.Response(200, json={"access_token": "tok"}))
+    assert await exchange(graph) == "tok"
+    assert graph.last.method == "GET" and graph.last.url.path == "/v27.0/oauth/access_token"
+    assert dict(graph.last.url.params) == {"client_id": "app1", "client_secret": "s3", "code": "c0de"}
+
+    graph = Graph(httpx.Response(200, json={"access_token": "tok"}))
+    await exchange(graph, redirect_uri="https://app.example/cb")
+    assert graph.last.url.params["redirect_uri"] == "https://app.example/cb"
+    assert "no access token" in (await error_of(exchange(Graph()))).message
 
 
 async def main() -> None:
