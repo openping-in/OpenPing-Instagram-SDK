@@ -431,3 +431,16 @@ async fn honours_the_send_timeout() {
         .unwrap_err();
     assert_eq!(flags(&error), UNSURE);
 }
+
+#[tokio::test]
+async fn sends_text() {
+    let s = server(200, json!({})).await;
+    client(&s)
+        .send_text("u1", "h\u{e9} \u{1f44b}", reply_to("m0"))
+        .await
+        .unwrap();
+    assert_eq!(
+        body(&last(&s).await),
+        json!({"recipient": {"id": "u1"}, "message": {"text": "h\u{e9} \u{1f44b}"}, "reply_to": {"mid": "m0"}})
+    );
+}

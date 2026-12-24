@@ -34,4 +34,9 @@ impl Instagram {
         self.call_graph(Method::POST, &path, Value::Null, Some(payload), timeout)
             .await
     }
+
+    /// Text or a link, at most 1,000 bytes of UTF-8 (not characters).
+    pub async fn send_text(&self, to: &str, text: &str, options: SendOptions) -> Result<Value> {
+        self.send(to, json!({"text": text}), options).await
+    }
 }
