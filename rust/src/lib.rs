@@ -264,3 +264,57 @@ impl Instagram {
         self.call_graph(method, path, params, json, None).await
     }
 }
+
+impl Instagram {
+    /// Every item of a list endpoint, following `paging.cursors.after`.
+    pub fn paginate(&self, path: &str, params: Value) -> Pager<'_> {
+        Pager {
+            ig: self,
+            path: path.to_owned(),
+            params,
+            items: Vec::new().into_iter(),
+            done: false,
+        }
+    }
+}
+
+/// Items of a list endpoint, one at a time; see [`Instagram::paginate`].
+pub struct Pager<'a> {
+    ig: &'a Instagram,
+    path: String,
+    params: Value,
+    items: std::vec::IntoIter<Value>,
+    done: bool,
+}
+
+impl Pager<'_> {
+    pub async fn next(&mut self) -> Result<Option<Value>> {
+        loop {
+            if let Some(item) = self.items.next() {
+                return Ok(Some(item));
+            }
+            if self.done {
+                return Ok(None);
+            }
+            let mut page = self
+                .ig
+                .request(Method::GET, &self.path, self.params.clone(), None)
+                .await?;
+            let after = page
+                .pointer("/paging/cursors/after")
+                .and_then(Value::as_str);
+            match (after, page.pointer("/paging/next").and_then(Value::as_str)) {
+                (Some(after), Some(_)) => {
+                    if !self.params.is_object() {
+                        self.params = json!({});
+                    }
+                    self.params["after"] = after.into();
+                }
+                _ => self.done = true,
+            }
+            if let Some(Value::Array(items)) = page.get_mut("data").map(Value::take) {
+                self.items = items.into_iter();
+            }
+        }
+    }
+}

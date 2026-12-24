@@ -231,3 +231,27 @@ async fn signs_calls_with_appsecret_proof() {
         .unwrap();
     assert_eq!(params(&last(&s).await), json!({}));
 }
+
+#[tokio::test]
+async fn paginates_until_there_is_no_next_page() {
+    let s = MockServer::start().await;
+    let page = |req: &Request| {
+        ResponseTemplate::new(200).set_body_json(if params(req)["after"] == "c1" {
+            json!({"data": [{"id": 3}], "paging": {"cursors": {"after": "c2"}}})
+        } else {
+            json!({"data": [{"id": 1}, {"id": 2}], "paging": {"cursors": {"after": "c1"}, "next": "https://n"}})
+        })
+    };
+    Mock::given(any()).respond_with(page).mount(&s).await;
+    for start in [json!({"fields": "id"}), Value::Null] {
+        let ig = client(&s);
+        let mut pager = ig.paginate("x", start);
+        let mut ids = Vec::new();
+        while let Some(item) = pager.next().await.unwrap() {
+            ids.push(item["id"].as_i64().unwrap());
+        }
+        assert_eq!(ids, [1, 2, 3]);
+        assert_eq!(params(&last(&s).await)["after"], "c1");
+    }
+    assert_eq!(s.received_requests().await.unwrap().len(), 4);
+}
